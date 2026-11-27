@@ -258,12 +258,23 @@ def build_ibus_engine_class(transliterator: HybridTransliterator):
             self._lookup_table.set_orientation(IBus.Orientation.VERTICAL)
             self._ai_seq = 0
             self._supports_preedit = True
+            self._preedit_active = False
 
         def do_set_capabilities(self, caps: int) -> None:
             self._supports_preedit = bool(caps & IBus.Capabilite.PREEDIT_TEXT)
+            logger.debug("set_capabilities caps=%#x preedit=%s", caps, self._supports_preedit)
 
         def do_process_key_event(self, keyval: int, keycode: int, state: int) -> bool:
             action = self._controller.process_key(keyval, state)
+            logger.debug(
+                "key keyval=%#x state=%#x handled=%s buf=%r preedit=%r commit=%r",
+                keyval,
+                state,
+                action.handled,
+                self._controller.buffer,
+                action.preedit_text,
+                action.commit_text,
+            )
             if not action.handled:
                 return False
             self._apply_action(action)
@@ -273,18 +284,21 @@ def build_ibus_engine_class(transliterator: HybridTransliterator):
             return True
 
         def do_focus_out(self) -> None:
-            # With IBus.PreeditFocusMode.COMMIT, the client/IBus commits preedit on focus-out.
-            # Never call commit_text() directly inside do_focus_out (breaks Electron/XWayland).
-            if self._controller.buffer:
+            self.do_focus_out_id("")
+
+        def do_focus_out_id(self, object_path: str) -> None:
+            logger.debug("focus_out_id path=%r buf=%r", object_path, self._controller.buffer)
+            if self._controller.buffer or self._preedit_active:
                 self._controller.reset()
-                self.hide_lookup_table()
+                self._clear_preedit()
                 self.hide_auxiliary_text()
-            super().do_focus_out()
+                self.hide_lookup_table()
 
         def do_reset(self) -> None:
-            if self._controller.buffer:
+            logger.debug("reset buf=%r preedit_active=%s", self._controller.buffer, self._preedit_active)
+            if self._controller.buffer or self._preedit_active:
                 self._controller.reset()
-                self.hide_preedit_text()
+                self._clear_preedit()
                 self.hide_auxiliary_text()
                 self.hide_lookup_table()
             super().do_reset()
@@ -293,9 +307,20 @@ def build_ibus_engine_class(transliterator: HybridTransliterator):
             action = self._controller._commit_index(index)
             self._apply_action(action)
 
+        def _clear_preedit(self) -> None:
+            if not self._preedit_active:
+                return
+            self._preedit_active = False
+            self.update_preedit_text_with_mode(
+                IBus.Text.new_from_string(""),
+                0,
+                False,
+                IBus.PreeditFocusMode.COMMIT,
+            )
+
         def _apply_action(self, action: KeyAction) -> None:
             if action.commit_text is not None:
-                self.hide_preedit_text()
+                self._clear_preedit()
                 self.hide_auxiliary_text()
                 self.hide_lookup_table()
                 self.commit_text(IBus.Text.new_from_string(action.commit_text))
@@ -304,13 +329,16 @@ def build_ibus_engine_class(transliterator: HybridTransliterator):
             if action.preedit_text:
                 text = IBus.Text.new_from_string(action.preedit_text)
                 if self._supports_preedit:
-                    attr = IBus.Attribute.new(
-                        IBus.AttrType.UNDERLINE,
-                        IBus.AttrUnderline.SINGLE,
-                        0,
-                        len(action.preedit_text),
+                    attrs = IBus.AttrList()
+                    attrs.append(
+                        IBus.attr_underline_new(
+                            IBus.AttrUnderline.SINGLE,
+                            0,
+                            len(action.preedit_text),
+                        )
                     )
-                    text.append_attribute(attr.type, attr.value, attr.start_index, attr.end_index)
+                    text.set_attributes(attrs)
+                    self._preedit_active = True
                     self.update_preedit_text_with_mode(
                         text,
                         len(action.preedit_text),
@@ -320,7 +348,7 @@ def build_ibus_engine_class(transliterator: HybridTransliterator):
                 else:
                     self.update_auxiliary_text(text, True)
             else:
-                self.hide_preedit_text()
+                self._clear_preedit()
                 self.hide_auxiliary_text()
 
             if action.show_lookup and action.candidates:
