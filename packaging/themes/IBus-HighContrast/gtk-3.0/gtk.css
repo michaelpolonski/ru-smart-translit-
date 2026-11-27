@@ -1,0 +1,53 @@
+/* Dedicated high-contrast dark theme for IBus Switcher & Candidate Popup */
+window,
+window.background {
+    background-color: #1c1e24;
+    color: #f3f4f6;
+    border: 1px solid #4b5563;
+    border-radius: 10px;
+}
+
+box {
+    background-color: transparent;
+}
+
+label {
+    color: #f3f4f6;
+}
+
+button,
+button.flat {
+    background-color: #2b2f38;
+    background-image: none;
+    color: #f3f4f6;
+    border: 2px solid transparent;
+    border-radius: 8px;
+    padding: 8px 14px;
+    margin: 4px;
+}
+
+button:focus,
+button.flat:focus,
+button:selected,
+button:checked,
+button:active {
+    background-color: #38bdf8;
+    background-image: none;
+    color: #0b1120;
+    border: 2px solid #ffffff;
+    font-weight: 700;
+    box-shadow: 0 0 12px rgba(56, 189, 248, 0.9);
+}
+
+button:focus label,
+button.flat:focus label {
+    color: #0b1120;
+    font-weight: 700;
+}
+
+#IBusCandidate {
+    background-color: #1c1e24;
+    color: #f3f4f6;
+    border: 1px solid #4b5563;
+    border-radius: 8px;
+}

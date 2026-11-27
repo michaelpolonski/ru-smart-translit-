@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ru-smart-translit"
+version = "0.1.0"
+description = "Intelligent hybrid (offline phonetic + fast local Ollama AI) Russian transliteration IBus engine and KDE Plasma 6 app for Fedora 45"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "httpx>=0.25.0",
+    "rapidfuzz>=3.0.0",
+]
+
+[project.scripts]
+ru-smart-translit-gui = "ru_smart_translit.gui.app:main"
+ru-smart-translit-engine = "ru_smart_translit.ibus_engine.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
