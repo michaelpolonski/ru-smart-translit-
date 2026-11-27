@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 
 from ru_smart_translit.core.config import AppConfig
@@ -72,7 +73,18 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="RuSmartTranslit IBus Engine")
     parser.add_argument("--ibus", action="store_true", help="Executed by IBus daemon")
     args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO)
+    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    debug_enabled = bool(os.environ.get("RU_SMART_TRANSLIT_DEBUG"))
+    if debug_enabled:
+        try:
+            handlers.append(logging.FileHandler("/tmp/ru-smart-translit-debug.log", mode="a", encoding="utf-8"))
+        except OSError:
+            pass
+    logging.basicConfig(
+        level=logging.DEBUG if debug_enabled else logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+        handlers=handlers,
+    )
     run_ibus_engine(exec_by_ibus=args.ibus)
 
 

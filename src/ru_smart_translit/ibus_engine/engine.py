@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -257,12 +258,23 @@ def build_ibus_engine_class(transliterator: HybridTransliterator):
             self._lookup_table = IBus.LookupTable.new(5, 0, True, True)
             self._lookup_table.set_orientation(IBus.Orientation.VERTICAL)
             self._ai_seq = 0
+            self._ai_timer_id = 0
             self._supports_preedit = True
             self._preedit_active = False
+            self._last_commit_ts = 0.0
 
         def do_set_capabilities(self, caps: int) -> None:
-            self._supports_preedit = bool(caps & IBus.Capabilite.PREEDIT_TEXT)
-            logger.debug("set_capabilities caps=%#x preedit=%s", caps, self._supports_preedit)
+            # XWayland XIM clients (e.g. Electron --ozone-platform=x11 via ibus-x11)
+            # report only PREEDIT_TEXT|FOCUS (0x9) and corrupt inline preedit updates.
+            # For those clients, use auxiliary_text + clean commit_text instead.
+            is_basic_xim = caps == (IBus.Capabilite.PREEDIT_TEXT | IBus.Capabilite.FOCUS)
+            self._supports_preedit = bool(caps & IBus.Capabilite.PREEDIT_TEXT) and not is_basic_xim
+            logger.debug(
+                "set_capabilities caps=%#x xim=%s preedit=%s",
+                caps,
+                is_basic_xim,
+                self._supports_preedit,
+            )
 
         def do_process_key_event(self, keyval: int, keycode: int, state: int) -> bool:
             action = self._controller.process_key(keyval, state)
@@ -277,10 +289,11 @@ def build_ibus_engine_class(transliterator: HybridTransliterator):
             )
             if not action.handled:
                 return False
+            self._cancel_ai_timer()
             self._apply_action(action)
             if action.request_ai_word:
                 draft = action.candidates[0].text if action.candidates else ""
-                self._spawn_ai_rescue(action.request_ai_word, draft)
+                self._schedule_ai_rescue(action.request_ai_word, draft)
             return True
 
         def do_focus_out(self) -> None:
@@ -295,8 +308,19 @@ def build_ibus_engine_class(transliterator: HybridTransliterator):
                 self.hide_lookup_table()
 
         def do_reset(self) -> None:
-            logger.debug("reset buf=%r preedit_active=%s", self._controller.buffer, self._preedit_active)
+            since_commit = time.monotonic() - self._last_commit_ts
+            logger.debug(
+                "reset buf=%r preedit_active=%s since_commit=%.3fs",
+                self._controller.buffer,
+                self._preedit_active,
+                since_commit,
+            )
+            # Electron/Chromium apps often fire an async reset() right after commit_text().
+            # Ignore that echo reset if the user has already started typing the next word.
+            if since_commit < 0.12 and self._controller.buffer:
+                return
             if self._controller.buffer or self._preedit_active:
+                self._cancel_ai_timer()
                 self._controller.reset()
                 self._clear_preedit()
                 self.hide_auxiliary_text()
@@ -320,6 +344,7 @@ def build_ibus_engine_class(transliterator: HybridTransliterator):
 
         def _apply_action(self, action: KeyAction) -> None:
             if action.commit_text is not None:
+                self._last_commit_ts = time.monotonic()
                 self._clear_preedit()
                 self.hide_auxiliary_text()
                 self.hide_lookup_table()
@@ -361,9 +386,29 @@ def build_ibus_engine_class(transliterator: HybridTransliterator):
             else:
                 self.hide_lookup_table()
 
-        def _spawn_ai_rescue(self, latin_word: str, draft: str = "") -> None:
+        def _cancel_ai_timer(self) -> None:
             self._ai_seq += 1
+            if self._ai_timer_id:
+                GLib.source_remove(self._ai_timer_id)
+                self._ai_timer_id = 0
+
+        def _schedule_ai_rescue(self, latin_word: str, draft: str = "", delay_ms: int = 350) -> None:
+            """Debounce local Ollama rescue so rapid typing never spams GPU inference mid-word."""
             seq = self._ai_seq
+
+            def _fire() -> bool:
+                self._ai_timer_id = 0
+                if seq != self._ai_seq or self._controller.buffer != latin_word:
+                    return False
+                self._spawn_ai_rescue(latin_word, draft, seq)
+                return False
+
+            self._ai_timer_id = GLib.timeout_add(delay_ms, _fire)
+
+        def _spawn_ai_rescue(self, latin_word: str, draft: str = "", seq: int | None = None) -> None:
+            if seq is None:
+                self._ai_seq += 1
+                seq = self._ai_seq
 
             def _worker() -> None:
                 ai_word = transliterator.ai.refine_word(
