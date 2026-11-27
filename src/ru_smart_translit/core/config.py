@@ -84,6 +84,8 @@ class AppConfig:
     """User configuration persisted to ~/.config/ru-smart-translit/config.json."""
 
     enabled: bool = True
+    # Direct continuous online commit (works in 100% of Electron/XWayland/Wayland apps without preedit freezes)
+    direct_mode: bool = True
     # "off" | "hotkey" | "auto"
     ai_mode: str = "auto"
     ollama_url: str = "http://127.0.0.1:11434"

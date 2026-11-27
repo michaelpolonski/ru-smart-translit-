@@ -16,6 +16,7 @@ from ru_smart_translit.ibus_engine.engine import (
     KEY_SPACE,
     MOD_CONTROL,
     MOD_SHIFT,
+    DirectInputController,
     InputController,
 )
 
@@ -76,6 +77,46 @@ class TestIBusInputController(unittest.TestCase):
     def test_ctrl_shortcut_passthrough_when_idle(self) -> None:
         action = self.ctrl.process_key(ord("c"), MOD_CONTROL)
         self.assertFalse(action.handled)
+
+
+class TestDirectContinuousController(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        self.db_path = Path(self.tmp.name) / "direct_test.sqlite3"
+        self.cfg = AppConfig(ai_mode="off", direct_mode=True)
+        self.engine = HybridTransliterator(config=self.cfg, db_path=self.db_path)
+        self.direct = DirectInputController(self.engine)
+
+    def tearDown(self) -> None:
+        self.engine.close()
+        self.tmp.cleanup()
+
+    def _simulate(self, keys: str) -> str:
+        screen = ""
+        for ch in keys:
+            act = self.direct.process_key(ord(ch), 0)
+            if not act.handled:
+                screen += ch
+                continue
+            if act.delete_count:
+                screen = screen[:-act.delete_count]
+            screen += act.commit_text
+        return screen
+
+    def test_continuous_live_sentence_and_refinements(self) -> None:
+        result = self._simulate("Sozday prilojenie, kotoroe vkluchaet dla Fedora KDE ")
+        self.assertEqual(result, "Создай приложение, которое включает для Fedora KDE ")
+
+    def test_live_digraph_and_backspace(self) -> None:
+        # s -> с, h -> replaces с with ш, k -> к, o -> о, l -> л, a -> а
+        screen = self._simulate("shkola")
+        self.assertEqual(screen, "школа")
+        # Backspace removes 'a'
+        act = self.direct.process_key(KEY_BACKSPACE, 0)
+        if act.delete_count:
+            screen = screen[:-act.delete_count]
+        screen += act.commit_text
+        self.assertEqual(screen, "школ")
 
 
 if __name__ == "__main__":

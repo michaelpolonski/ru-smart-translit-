@@ -135,6 +135,11 @@ class MainWindow(QMainWindow):
         row.addWidget(self.chk_enabled)
         top_layout.addLayout(row)
 
+        self.chk_direct = QCheckBox("Непрерывный онлайн-ввод без задержек (рекомендуется для Electron / Hermes)")
+        self.chk_direct.setChecked(self.config.direct_mode)
+        self.chk_direct.toggled.connect(self._on_toggle_direct)
+        top_layout.addWidget(self.chk_direct)
+
         self.lbl_status = QLabel("Словарь: загрузка... | Локальный AI (Ollama): проверка...")
         top_layout.addWidget(self.lbl_status)
         layout.addWidget(top_box)
@@ -375,6 +380,10 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # Slots & Handlers
     # ------------------------------------------------------------------
+    def _on_toggle_direct(self, checked: bool) -> None:
+        self.config.direct_mode = checked
+        self.config.save()
+
     def _on_toggle_enabled(self, checked: bool) -> None:
         self.config.enabled = checked
         self.config.save()

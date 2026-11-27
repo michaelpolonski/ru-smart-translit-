@@ -12,6 +12,7 @@ from typing import Callable
 from ru_smart_translit.core.config import CONFIG_FILE, AppConfig
 from ru_smart_translit.core.dictionary import Candidate
 from ru_smart_translit.core.hybrid_engine import HybridTransliterator
+from ru_smart_translit.core.translit_rules import rule_transliterate
 
 logger = logging.getLogger("ru_smart_translit.ibus")
 
@@ -21,9 +22,16 @@ KEY_TAB = 0xFF09
 KEY_RETURN = 0xFF0D
 KEY_ESCAPE = 0xFF1B
 KEY_SPACE = 0x0020
+KEY_HOME = 0xFF50
+KEY_LEFT = 0xFF51
 KEY_UP = 0xFF52
+KEY_RIGHT = 0xFF53
 KEY_DOWN = 0xFF54
+KEY_END = 0xFF57
 KEY_KP_ENTER = 0xFF8D
+
+EVDEV_KEY_BACKSPACE = 14
+EVDEV_KEY_ENTER = 28
 
 MOD_SHIFT = 1 << 0
 MOD_CONTROL = 1 << 2
@@ -242,6 +250,157 @@ class InputController:
         )
 
 
+@dataclass
+class DirectAction:
+    """Result of processing a key in Direct Continuous Online Commit mode."""
+
+    handled: bool
+    delete_count: int = 0
+    commit_text: str = ""
+    forward_enter: bool = False
+
+
+def _diff_replace(old_text: str, new_text: str) -> tuple[int, str]:
+    """Return minimal (backspaces_needed, suffix_to_commit) to transform old_text -> new_text."""
+    lcp = 0
+    limit = min(len(old_text), len(new_text))
+    while lcp < limit and old_text[lcp] == new_text[lcp]:
+        lcp += 1
+    return len(old_text) - lcp, new_text[lcp:]
+
+
+class DirectInputController:
+    """Zero-preedit continuous online transliteration controller.
+
+    Commits transliterated characters immediately on every keystroke so typing works
+    smoothly in every Wayland, XWayland, Electron (Hermes, VS Code), and terminal app
+    without preedit freezes or popup focus stealing. At word boundaries, applies full
+    intelligent dictionary/exception refinement via minimal backspace+commit diff.
+    """
+
+    def __init__(self, transliterator: HybridTransliterator) -> None:
+        self.transliterator = transliterator
+        self.buffer: str = ""
+        self.committed: str = ""
+        self._last_config_mtime: float = self._get_config_mtime()
+
+    def _get_config_mtime(self) -> float:
+        try:
+            return os.path.getmtime(CONFIG_FILE)
+        except OSError:
+            return 0.0
+
+    def maybe_reload_config(self) -> None:
+        mtime = self._get_config_mtime()
+        if mtime > self._last_config_mtime:
+            self._last_config_mtime = mtime
+            self.transliterator.reload_config(AppConfig.load())
+
+    def reset(self) -> None:
+        self.buffer = ""
+        self.committed = ""
+
+    def process_key(self, keyval: int, state: int) -> DirectAction:
+        if state & MOD_RELEASE:
+            return DirectAction(handled=False)
+
+        self.maybe_reload_config()
+        if not self.transliterator.config.enabled:
+            self.reset()
+            return DirectAction(handled=False)
+
+        has_ctrl = bool(state & MOD_CONTROL)
+        has_alt = bool(state & MOD_ALT)
+        has_super = bool(state & MOD_SUPER)
+        has_shift = bool(state & MOD_SHIFT)
+
+        # Ctrl+Enter while composing -> local Ollama AI refinement of current word
+        if has_ctrl and keyval in (KEY_RETURN, KEY_KP_ENTER) and self.buffer:
+            res = self.transliterator.transliterate_word(self.buffer, allow_ai=True)
+            chosen = res.text
+            self.transliterator.record_selection(self.buffer, chosen)
+            dels, add = _diff_replace(self.committed, chosen)
+            self.reset()
+            return DirectAction(handled=True, delete_count=dels, commit_text=add)
+
+        if has_ctrl or has_alt or has_super:
+            self.reset()
+            return DirectAction(handled=False)
+
+        # Latin letter or internal apostrophe -> live immediate transliteration
+        if self._is_word_key(keyval):
+            self.buffer += chr(keyval)
+            # Use smooth rule_transliterate mid-word so characters stream continuously without flicker
+            new_text = rule_transliterate(self.buffer, style=self.transliterator.config.translit_style)
+            dels, add = _diff_replace(self.committed, new_text)
+            self.committed = new_text
+            return DirectAction(handled=True, delete_count=dels, commit_text=add)
+
+        if not self.buffer:
+            return DirectAction(handled=False)
+
+        # BackSpace inside active word
+        if keyval == KEY_BACKSPACE:
+            self.buffer = self.buffer[:-1]
+            if not self.buffer:
+                dels = len(self.committed)
+                self.committed = ""
+                if dels == 1:
+                    return DirectAction(handled=False)
+                return DirectAction(handled=True, delete_count=dels)
+            new_text = rule_transliterate(self.buffer, style=self.transliterator.config.translit_style)
+            dels, add = _diff_replace(self.committed, new_text)
+            self.committed = new_text
+            return DirectAction(handled=True, delete_count=dels, commit_text=add)
+
+        # Shift+Enter -> revert current word to raw Latin
+        if has_shift and keyval in (KEY_RETURN, KEY_KP_ENTER):
+            raw = self.buffer
+            self.transliterator.record_selection(raw, raw)
+            dels, add = _diff_replace(self.committed, raw)
+            self.reset()
+            return DirectAction(handled=True, delete_count=dels, commit_text=add)
+
+        # Space -> finalize with intelligent dictionary/exception lookup + space
+        if keyval == KEY_SPACE:
+            return self._finalize_word(suffix=" ")
+
+        # Commit punctuation -> finalize word + punctuation
+        if 0x20 < keyval < 0x7F and chr(keyval) in _COMMIT_PUNCT:
+            return self._finalize_word(suffix=chr(keyval))
+
+        # Enter -> finalize word cleanly and let Enter go through to the app
+        if keyval in (KEY_RETURN, KEY_KP_ENTER):
+            act = self._finalize_word(suffix="")
+            if act.delete_count == 0 and not act.commit_text:
+                return DirectAction(handled=False)
+            act.forward_enter = True
+            return act
+
+        # Cursor movement / Escape / Tab -> stop tracking active word, let key pass through
+        if keyval in (KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_HOME, KEY_END, KEY_ESCAPE, KEY_TAB):
+            self.reset()
+            return DirectAction(handled=False)
+
+        # Any other key (e.g. digits) -> finalize word first or reset
+        self.reset()
+        return DirectAction(handled=False)
+
+    def _is_word_key(self, keyval: int) -> bool:
+        if ord("a") <= keyval <= ord("z") or ord("A") <= keyval <= ord("Z"):
+            return True
+        if keyval == ord("'") and self.buffer:
+            return True
+        return False
+
+    def _finalize_word(self, suffix: str) -> DirectAction:
+        res = self.transliterator.transliterate_word(self.buffer, allow_ai=False)
+        chosen = res.text
+        dels, add = _diff_replace(self.committed, chosen)
+        self.reset()
+        return DirectAction(handled=True, delete_count=dels, commit_text=add + suffix)
+
+
 def build_ibus_engine_class(transliterator: HybridTransliterator):
     """Dynamically bind RuSmartTranslitIBusEngine to GI IBus.Engine."""
     import gi
@@ -255,6 +414,7 @@ def build_ibus_engine_class(transliterator: HybridTransliterator):
         def __init__(self) -> None:
             super().__init__()
             self._controller = InputController(transliterator)
+            self._direct = DirectInputController(transliterator)
             self._lookup_table = IBus.LookupTable.new(5, 0, True, True)
             self._lookup_table.set_orientation(IBus.Orientation.VERTICAL)
             self._ai_seq = 0
@@ -270,13 +430,30 @@ def build_ibus_engine_class(transliterator: HybridTransliterator):
             is_basic_xim = caps == (IBus.Capabilite.PREEDIT_TEXT | IBus.Capabilite.FOCUS)
             self._supports_preedit = bool(caps & IBus.Capabilite.PREEDIT_TEXT) and not is_basic_xim
             logger.debug(
-                "set_capabilities caps=%#x xim=%s preedit=%s",
+                "set_capabilities caps=%#x xim=%s preedit=%s direct=%s",
                 caps,
                 is_basic_xim,
                 self._supports_preedit,
+                transliterator.config.direct_mode,
             )
 
         def do_process_key_event(self, keyval: int, keycode: int, state: int) -> bool:
+            if transliterator.config.direct_mode:
+                action = self._direct.process_key(keyval, state)
+                logger.debug(
+                    "direct key=%#x state=%#x handled=%s del=%d commit=%r buf=%r",
+                    keyval,
+                    state,
+                    action.handled,
+                    action.delete_count,
+                    action.commit_text,
+                    self._direct.buffer,
+                )
+                if not action.handled:
+                    return False
+                self._apply_direct_action(action)
+                return True
+
             action = self._controller.process_key(keyval, state)
             logger.debug(
                 "key keyval=%#x state=%#x handled=%s buf=%r preedit=%r commit=%r",
@@ -296,11 +473,36 @@ def build_ibus_engine_class(transliterator: HybridTransliterator):
                 self._schedule_ai_rescue(action.request_ai_word, draft)
             return True
 
+        def _apply_direct_action(self, action: DirectAction) -> None:
+            self._last_commit_ts = time.monotonic()
+            if action.delete_count > 0:
+                for _ in range(action.delete_count):
+                    self.forward_key_event(IBus.KEY_BackSpace, EVDEV_KEY_BACKSPACE, 0)
+                    self.forward_key_event(
+                        IBus.KEY_BackSpace,
+                        EVDEV_KEY_BACKSPACE,
+                        IBus.ModifierType.RELEASE_MASK,
+                    )
+                if action.commit_text or action.forward_enter:
+                    # Short delay so Electron/X11 processes BackSpaces before commit_text
+                    time.sleep(0.015)
+            if action.commit_text:
+                self.commit_text(IBus.Text.new_from_string(action.commit_text))
+            if action.forward_enter:
+                time.sleep(0.012)
+                self.forward_key_event(IBus.KEY_Return, EVDEV_KEY_ENTER, 0)
+                self.forward_key_event(
+                    IBus.KEY_Return,
+                    EVDEV_KEY_ENTER,
+                    IBus.ModifierType.RELEASE_MASK,
+                )
+
         def do_focus_out(self) -> None:
             self.do_focus_out_id("")
 
         def do_focus_out_id(self, object_path: str) -> None:
             logger.debug("focus_out_id path=%r buf=%r", object_path, self._controller.buffer)
+            self._direct.reset()
             if self._controller.buffer or self._preedit_active:
                 self._controller.reset()
                 self._clear_preedit()
@@ -310,15 +512,17 @@ def build_ibus_engine_class(transliterator: HybridTransliterator):
         def do_reset(self) -> None:
             since_commit = time.monotonic() - self._last_commit_ts
             logger.debug(
-                "reset buf=%r preedit_active=%s since_commit=%.3fs",
+                "reset buf=%r direct_buf=%r preedit_active=%s since_commit=%.3fs",
                 self._controller.buffer,
+                self._direct.buffer,
                 self._preedit_active,
                 since_commit,
             )
             # Electron/Chromium apps often fire an async reset() right after commit_text().
-            # Ignore that echo reset if the user has already started typing the next word.
-            if since_commit < 0.12 and self._controller.buffer:
+            # Ignore that echo reset if the user has already started typing.
+            if since_commit < 0.15 and (self._controller.buffer or self._direct.buffer):
                 return
+            self._direct.reset()
             if self._controller.buffer or self._preedit_active:
                 self._cancel_ai_timer()
                 self._controller.reset()
