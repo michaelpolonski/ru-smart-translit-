@@ -126,10 +126,18 @@ ENV_DIR="${HOME}/.config/environment.d"
 mkdir -p "${ENV_DIR}"
 cat > "${ENV_DIR}/ru-smart-translit.conf" <<EOF
 IBUS_COMPONENT_PATH=/usr/share/ibus/component:${USER_IBUS_DIR}
+XMODIFIERS=@im=ibus
+ELECTRON_OZONE_PLATFORM_HINT=auto
 EOF
 export IBUS_COMPONENT_PATH="/usr/share/ibus/component:${USER_IBUS_DIR}"
-systemctl --user set-environment "IBUS_COMPONENT_PATH=${IBUS_COMPONENT_PATH}" 2>/dev/null || true
-dbus-update-activation-environment --systemd "IBUS_COMPONENT_PATH=${IBUS_COMPONENT_PATH}" 2>/dev/null || true
+systemctl --user set-environment \
+    "IBUS_COMPONENT_PATH=${IBUS_COMPONENT_PATH}" \
+    "XMODIFIERS=@im=ibus" \
+    "ELECTRON_OZONE_PLATFORM_HINT=auto" 2>/dev/null || true
+dbus-update-activation-environment --systemd \
+    "IBUS_COMPONENT_PATH=${IBUS_COMPONENT_PATH}" \
+    "XMODIFIERS=@im=ibus" \
+    "ELECTRON_OZONE_PLATFORM_HINT=auto" 2>/dev/null || true
 ibus write-cache >/dev/null 2>&1 || true
 
 if pgrep -x ibus-daemon >/dev/null 2>&1; then

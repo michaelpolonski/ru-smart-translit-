@@ -257,6 +257,10 @@ def build_ibus_engine_class(transliterator: HybridTransliterator):
             self._lookup_table = IBus.LookupTable.new(5, 0, True, True)
             self._lookup_table.set_orientation(IBus.Orientation.VERTICAL)
             self._ai_seq = 0
+            self._supports_preedit = True
+
+        def do_set_capabilities(self, caps: int) -> None:
+            self._supports_preedit = bool(caps & IBus.Capabilite.PREEDIT_TEXT)
 
         def do_process_key_event(self, keyval: int, keycode: int, state: int) -> bool:
             action = self._controller.process_key(keyval, state)
@@ -269,14 +273,20 @@ def build_ibus_engine_class(transliterator: HybridTransliterator):
             return True
 
         def do_focus_out(self) -> None:
+            # With IBus.PreeditFocusMode.COMMIT, the client/IBus commits preedit on focus-out.
+            # Never call commit_text() directly inside do_focus_out (breaks Electron/XWayland).
             if self._controller.buffer:
-                action = self._controller._commit_index(self._controller.cursor_index)
-                self._apply_action(action)
+                self._controller.reset()
+                self.hide_lookup_table()
+                self.hide_auxiliary_text()
             super().do_focus_out()
 
         def do_reset(self) -> None:
-            action = self._controller.reset()
-            self._apply_action(action)
+            if self._controller.buffer:
+                self._controller.reset()
+                self.hide_preedit_text()
+                self.hide_auxiliary_text()
+                self.hide_lookup_table()
             super().do_reset()
 
         def do_candidate_clicked(self, index: int, button: int, state: int) -> None:
@@ -286,22 +296,32 @@ def build_ibus_engine_class(transliterator: HybridTransliterator):
         def _apply_action(self, action: KeyAction) -> None:
             if action.commit_text is not None:
                 self.hide_preedit_text()
+                self.hide_auxiliary_text()
                 self.hide_lookup_table()
                 self.commit_text(IBus.Text.new_from_string(action.commit_text))
                 return
 
             if action.preedit_text:
                 text = IBus.Text.new_from_string(action.preedit_text)
-                attr = IBus.Attribute.new(
-                    IBus.AttrType.UNDERLINE,
-                    IBus.AttrUnderline.SINGLE,
-                    0,
-                    len(action.preedit_text),
-                )
-                text.append_attribute(attr.type, attr.value, attr.start_index, attr.end_index)
-                self.update_preedit_text(text, len(action.preedit_text), True)
+                if self._supports_preedit:
+                    attr = IBus.Attribute.new(
+                        IBus.AttrType.UNDERLINE,
+                        IBus.AttrUnderline.SINGLE,
+                        0,
+                        len(action.preedit_text),
+                    )
+                    text.append_attribute(attr.type, attr.value, attr.start_index, attr.end_index)
+                    self.update_preedit_text_with_mode(
+                        text,
+                        len(action.preedit_text),
+                        True,
+                        IBus.PreeditFocusMode.COMMIT,
+                    )
+                else:
+                    self.update_auxiliary_text(text, True)
             else:
                 self.hide_preedit_text()
+                self.hide_auxiliary_text()
 
             if action.show_lookup and action.candidates:
                 self._lookup_table.clear()
