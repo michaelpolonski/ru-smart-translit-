@@ -576,12 +576,14 @@ class MainWindow(QMainWindow):
 
 
 def main() -> None:
+    start_in_tray = any(arg in ("--tray", "--minimized") for arg in sys.argv[1:])
     app = QApplication(sys.argv)
     app.setApplicationName("RuSmartTranslit")
     app.setQuitOnLastWindowClosed(False)
     win = MainWindow()
     app.aboutToQuit.connect(win._cleanup_on_quit)
-    win.show()
+    if not start_in_tray:
+        win.show()
     sys.exit(app.exec())
 
 

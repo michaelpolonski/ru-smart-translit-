@@ -78,12 +78,23 @@ Categories=Utility;Qt;KDE;
 StartupNotify=false
 EOF
 
-cp "${LOCAL_APPS}/ru-smart-translit.desktop" "${AUTOSTART_DIR}/ru-smart-translit.desktop"
+cat > "${AUTOSTART_DIR}/ru-smart-translit.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=RuSmartTranslit
+GenericName=Интеллектуальная русская транслитерация
+Comment=Гибридная (офлайн + локальный Ollama AI) русская транслитерация для всех приложений
+Exec=${LOCAL_BIN}/ru-smart-translit-gui --tray
+Icon=${LOCAL_ICONS}/ru-smart-translit.svg
+Terminal=false
+Categories=Utility;Qt;KDE;
+StartupNotify=false
+EOF
 
 cat > "${IBUS_WAYLAND_DESKTOP}" <<EOF
 [Desktop Entry]
 Name=IBus Wayland (RuSmartTranslit)
-Exec=env GTK_THEME=IBus-HighContrast /usr/libexec/ibus-ui-gtk3 --enable-wayland-im --exec-daemon --daemon-args "--xim --panel disable"
+Exec=env GTK_THEME=IBus-HighContrast /usr/libexec/ibus-ui-gtk3 --enable-wayland-im --exec-daemon --daemon-args "--xim --panel disable --cache=none"
 Type=Application
 X-KDE-Wayland-VirtualKeyboard=true
 Icon=ibus
